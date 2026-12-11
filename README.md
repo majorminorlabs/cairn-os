@@ -93,4 +93,4 @@ Cairn OS is built on [Debian](https://www.debian.org) and [Hermes Agent](https:/
 
 ## Licensing
 
-All rights reserved for original Cairn OS code, documentation, and artwork. Third-party components, including Hermes Agent and Debian packages, retain their respective licenses. See [LICENSE](LICENSE).
+Original Cairn OS code, documentation, and artwork are licensed under the MIT License. Third-party components, including Hermes Agent and Debian packages, retain their respective licenses. See [LICENSE](LICENSE).
