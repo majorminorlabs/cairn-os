@@ -1,0 +1,13 @@
+[Unit]
+Description=Compositor (lets the dock window be see-through around its pill)
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/picom --backend xrender --config /dev/null
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=default.target

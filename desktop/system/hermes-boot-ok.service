@@ -1,0 +1,8 @@
+[Unit]
+Description=Mark this start of Cairn OS as normal
+After=display-manager.service hermes-firstboot.service
+[Service]
+Type=simple
+ExecStart=/opt/hermes-os/boot-ok
+[Install]
+WantedBy=graphical.target

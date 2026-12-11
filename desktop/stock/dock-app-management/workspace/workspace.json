@@ -1,0 +1,9 @@
+{
+  "format": 2,
+  "name": "Hermes",
+  "theme": "dark",
+  "tip": null,
+  "chat_side": "right",
+  "chat_width": 38,
+  "chat_idle": "full"
+}

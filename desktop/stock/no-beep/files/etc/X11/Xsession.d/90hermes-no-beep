@@ -1,0 +1,2 @@
+# Hermes OS: no error beep from the X server (see /etc/modprobe.d/99-hermes-no-pcspkr.conf).
+xset b off 2>/dev/null || :

@@ -87,6 +87,12 @@ Treat this ISO as a fresh installation. Back up files and export custom workspac
 - At least 80 GB of disk to install; 8 GB of RAM recommended
 - Internet for Hermes's model, which runs in the cloud. The computer itself works offline.
 
+## Source and build scripts
+
+The [desktop source](desktop/) includes the chat session, workspace controls, stock recipes and system services. The [installer](vm/installer/) contains the boot menus, disk setup and ISO packer. The [VM guide](vm/README.md) covers the earlier terminal prototype and its verification scripts.
+
+To trace the installer build, start with [the runtime image](vm/runtime.Dockerfile), [the root filesystem builder](desktop/build-root.sh) and [the ISO packer](vm/installer/pack.sh). The root builder expects a prepared Debian live filesystem with Hermes installed. These scripts have not been verified to reproduce the published ISO byte for byte.
+
 ## Credits
 
 Cairn OS is built on [Debian](https://www.debian.org) and [Hermes Agent](https://hermes-agent.nousresearch.com) by [Nous Research](https://nousresearch.com). It is an independent project and isn't affiliated with or endorsed by either.

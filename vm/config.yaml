@@ -1,0 +1,30 @@
+# Offline integration profile. The deterministic test provider listens on loopback.
+_config_version: 56
+gateway:
+  systemd_watchdog_seconds: 180
+toolsets: [mcp-os]
+tools:
+  tool_search:
+    enabled: "off"
+model:
+  provider: custom
+  base_url: http://127.0.0.1:8088/v1
+  default: offline-integration
+  context_length: 131072
+mcp_servers:
+  os:
+    protocol: legacy
+    connect_timeout: 120
+    tools:
+      include: [current_source, apply_source, undo_change]
+    command: /opt/hermes/env/bin/python
+    args:
+      - /opt/hermes-os/adapter.py
+      - /var/lib/hermes-chat/app.git
+    env:
+      HERMES_OS_RUNNER: bubblewrap
+telemetry:
+  shared_metrics:
+    enabled: false
+    send: false
+    offer_version: 2

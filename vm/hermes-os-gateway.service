@@ -1,0 +1,27 @@
+[Unit]
+Description=Hermes OS local chat gateway
+After=hermes-offline-provider.service
+Wants=hermes-offline-provider.service
+
+[Service]
+User=hermes-chat
+StateDirectory=hermes-chat
+WorkingDirectory=/var/lib/hermes-chat
+Environment=HOME=/var/lib/hermes-chat
+Environment=HERMES_HOME=/var/lib/hermes-chat/profile
+Environment=HERMES_OS_RUNNER=bubblewrap
+Environment=TERM=linux
+Type=notify
+WatchdogSec=180
+TimeoutStartSec=10min
+ExecStart=/opt/hermes/env/bin/hermes gateway run
+Restart=on-failure
+RestartSec=2
+ProtectSystem=strict
+BindReadOnlyPaths=/etc/hermes-os/config.yaml:/var/lib/hermes-chat/profile/config.yaml
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+UMask=0077
+TasksMax=128
+LimitCORE=0

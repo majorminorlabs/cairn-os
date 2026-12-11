@@ -1,0 +1,46 @@
+#!/bin/sh
+# /etc/initramfs-tools/scripts/local-premount/hermes-rollback
+# When GRUB passes hermes.rollback=N, replace the root subvolume with a writable copy of snapper
+# snapshot N before the root is mounted. The failed root is kept beside it as <subvolume>.broken-N.
+PREREQ=""
+prereqs() { echo "$PREREQ"; }
+case "$1" in prereqs) prereqs; exit 0 ;; esac
+. /scripts/functions
+n=""
+subvol=""
+for arg in $(cat /proc/cmdline); do
+    case "$arg" in
+        hermes.rollback=*) n="${arg#hermes.rollback=}" ;;
+        rootflags=*)
+            for flag in $(echo "${arg#rootflags=}" | tr , ' '); do
+                case "$flag" in subvol=*) subvol="${flag#subvol=}" ;; esac
+            done ;;
+    esac
+done
+case "$n" in ''|*[!0-9]*) exit 0 ;; esac
+subvol="${subvol#/}"
+if [ -z "$subvol" ]; then
+    log_warning_msg "Cairn OS: the root is not a subvolume, so snapshot $n cannot be restored"
+    exit 0
+fi
+dev=$(resolve_device "$ROOT")
+top=/run/hermes-top
+mkdir -p "$top"
+mount -t btrfs -o subvolid=5 "$dev" "$top" || exit 0
+snap="$top/$subvol/.snapshots/$n/snapshot"
+if [ -d "$snap" ] && [ ! -e "$top/$subvol.broken-$n" ]; then
+    log_begin_msg "Cairn OS: restoring the system from snapshot $n"
+    # Shown on the start-up screen too, which hides the text messages.
+    plymouth message --text="The last start did not finish. Restoring the last normal start..." 2>/dev/null || :
+    if btrfs subvolume snapshot "$snap" "$top/$subvol.new" >/dev/null; then
+        mv "$top/$subvol" "$top/$subvol.broken-$n"
+        mv "$top/$subvol.new" "$top/$subvol"
+        rmdir "$top/$subvol/.snapshots" 2>/dev/null
+        mv "$top/$subvol.broken-$n/.snapshots" "$top/$subvol/.snapshots"
+        mkdir -p "$top/$subvol/var/lib/hermes-os"
+        echo "$n" > "$top/$subvol/var/lib/hermes-os/rolled-back"
+    fi
+    log_end_msg
+fi
+umount "$top"
+exit 0

@@ -1,0 +1,12 @@
+#!/bin/sh
+# Once the Hermes seat has run for a while, mark this start as normal and keep a snapshot of the system
+# as it is now. A later start that never gets this far comes back to that snapshot (01_hermes).
+set -u
+for _ in $(seq 1 300); do test -S /run/hermes-ui/control.sock && break; sleep 1; done
+test -S /run/hermes-ui/control.sock || exit 1
+sleep 45
+pgrep -u hermes-seat -f /opt/hermes-desktop/seat.py >/dev/null || exit 1
+n=$(snapper -c root create -p -d "Started normally" --userdata boot=ok) || exit 1
+grub-editenv /boot/grub/grubenv set hermes_trial=0 "hermes_good=$n"
+snapper -c root --csvout list --columns number,userdata | grep 'boot=ok' | cut -d, -f1 | sort -n | head -n -3 |
+    xargs -r snapper -c root delete

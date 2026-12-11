@@ -1,0 +1,14 @@
+name: hermes-os
+version: "1.0"
+description: >-
+  Cairn OS operator safety: snapshots the system and home before Hermes's first change in each
+  request, undoes those changes on request, and asks the user before risky actions or before
+  changes that follow reading outside content.
+provides_tools:
+  - undo_system_change
+  - system_changes
+provides_hooks:
+  - pre_llm_call
+  - pre_tool_call
+  - post_tool_call
+  - post_llm_call

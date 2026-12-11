@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=History
+Comment=Every change made to this computer, with an undo for each
+Exec=/usr/local/bin/hermes-history
+Icon=document-open-recent
+Categories=Utility;
+Terminal=false

@@ -1,0 +1,24 @@
+#!/bin/sh
+# One-time setup on the installed disk, before the session starts: snapshots for the system and for
+# home, and Hermes's own memory kept out of them (its own subvolume).
+set -eu
+setup() {
+    config=$1 path=$2
+    test -f "/etc/snapper/configs/$config" && return 0
+    test "$(stat -f -c %T "$path")" = btrfs || return 0
+    snapper --no-dbus -c "$config" create-config "$path"
+    snapper --no-dbus -c "$config" set-config TIMELINE_CREATE=no NUMBER_LIMIT=40 NUMBER_LIMIT_IMPORTANT=10
+}
+setup root /
+setup home /home
+# snapperd may already be running with no configurations; the next request starts it afresh.
+systemctl stop snapperd.service 2>/dev/null || :
+state=/home/hermes-seat/.hermes
+if test "$(stat -f -c %T /home)" = btrfs && test -d "$state" && ! btrfs subvolume show "$state" >/dev/null 2>&1; then
+    mv "$state" "$state.moving"
+    btrfs subvolume create "$state" >/dev/null
+    cp -a "$state.moving/." "$state/"
+    chown hermes-seat:hermes-seat "$state"
+    chmod 0700 "$state"
+    rm -rf "$state.moving"
+fi

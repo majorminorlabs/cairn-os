@@ -1,0 +1,36 @@
+[Unit]
+Description=Hermes OS chat console
+Requires=hermes-os-gateway.service
+After=systemd-user-sessions.service hermes-os-gateway.service
+Conflicts=getty@tty1.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+User=hermes-chat
+StateDirectory=hermes-chat
+WorkingDirectory=/var/lib/hermes-chat
+Environment=HOME=/var/lib/hermes-chat
+Environment=HERMES_HOME=/var/lib/hermes-chat/profile
+Environment=HERMES_OS_RUNNER=bubblewrap
+Environment=TERM=linux
+ExecStart=/opt/hermes/env/bin/hermes chat --toolsets mcp-os
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+Restart=always
+RestartSec=2
+ProtectSystem=strict
+BindReadOnlyPaths=/etc/hermes-os/config.yaml:/var/lib/hermes-chat/profile/config.yaml
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+UMask=0077
+TasksMax=128
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

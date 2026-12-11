@@ -1,0 +1,11 @@
+[Unit]
+Description=Match the ThinkPad keyboard backlight to the screen backlight
+After=systemd-backlight@backlight:amdgpu_bl0.service systemd-backlight@leds:tpacpi::kbd_backlight.service
+Wants=systemd-backlight@backlight:amdgpu_bl0.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/hermes-kbd-backlight
+
+[Install]
+WantedBy=multi-user.target

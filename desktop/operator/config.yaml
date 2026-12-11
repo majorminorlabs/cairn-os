@@ -1,0 +1,77 @@
+# Cairn OS operator profile: installed as ~/.hermes/config.yaml for the user's account.
+_config_version: 56
+model:
+  provider: nous
+  default: deepseek/deepseek-v4.1-flash
+# Every built-in tool (terminal, files, memory, skills, web, browser, delegation...), the seat's
+# workspace tools and the Cairn OS safety plugin's undo tools.
+toolsets: [hermes-cli, mcp-os, hermes-os]
+plugins:
+  enabled: [hermes-os, thinking-collapse]
+# The model's thinking shows in the chat, folded under "▸ Thinking" (stock recipes thinking-collapsed
+# and collapse-command; /collapse switches it).
+display:
+  platforms:
+    cli:
+      show_reasoning: true
+  sections:
+    thinking: collapsed
+terminal:
+  backend: local
+  cwd: /home/hermes-seat
+# Ordinary commands (sudo, deletes, services) run without asking: install.sh appends every built-in
+# dangerous-command category of this Hermes version to command_allowlist. Hermes's hardline floor still
+# blocks wiping the system. The hermes-os plugin asks the user for its short confirm list and for
+# changes made after reading outside content; approvals stay "manual" so those prompts appear.
+approvals:
+  mode: manual
+  timeout: 600
+tools:
+  tool_search:
+    enabled: "off"
+mcp_servers:
+  os:
+    protocol: legacy
+    connect_timeout: 120
+    tools:
+      include: [workspace_overview, read_workspace_file, apply_workspace_change, workspace_status,
+                workspace_history, undo_workspace_change, change_workspace, open_desktop_app,
+                close_desktop_app, tile_two_apps]
+    command: /opt/hermes/env/bin/python
+    args: [/opt/hermes-os/adapter.py, /home/hermes-seat/.local/state/hermes-os/app.git]
+    env:
+      HERMES_OS_RUNNER: bubblewrap
+# Commands that always do the same thing however the request is worded: /stock saves the last change
+# as a stock recipe for every install, /save-build copies this computer's whole build to a USB stick.
+# (/backup is Hermes's own snapshot of its settings.)
+quick_commands:
+  stock:
+    type: alias
+    target: /hermes-os-stock
+  save-build:
+    type: alias
+    target: /hermes-os-stock save-build
+# Speech stays on this computer and works offline from the first start: the recognition model and
+# Hermes's voice are part of the image (vm/runtime.Dockerfile). The microphone key (F4) turns voice
+# on; Ctrl+B is its record key, and Hermes answers out loud to what was spoken.
+stt:
+  enabled: true
+  provider: local
+  local:
+    model: /opt/hermes/models/faster-whisper-base
+tts:
+  provider: piper
+  piper:
+    voice: /opt/hermes/voices/en_US-lessac-medium.onnx
+voice:
+  record_key: ctrl+b
+  auto_tts: true
+  auto_tts_mode: voice_only
+wake_word:
+  enabled: false
+  start_new_session: false
+telemetry:
+  shared_metrics:
+    enabled: false
+    send: false
+    offer_version: 2

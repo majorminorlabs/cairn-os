@@ -1,0 +1,6 @@
+{
+  "title": "Familiar",
+  "summary": "A dock with your apps, a top bar with the clock, Wi-Fi and battery. The chat sits at the side; the Windows key opens and closes it.",
+  "components": {"launcher": {}, "dock": {"size": 76}},
+  "settings": {"chat_idle": "side"}
+}

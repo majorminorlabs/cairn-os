@@ -1,0 +1,21 @@
+#!/bin/sh
+# The live root and NetworkManager profiles reside in the RAM overlay.
+set -eu
+export LC_ALL=C
+has_route() {
+    ip -4 route show default | grep -q '^default' || ip -6 route show default | grep -q '^default'
+}
+# Let NetworkManager finish connecting to saved networks first; Wi-Fi often needs more than a few
+# seconds. Ask only if there is still no connection after that.
+nm-online -s -q -t 60 || :
+for _ in $(seq 1 15); do has_route && exit 0; sleep 1; done
+while ! has_route; do
+    printf '\nHermes OS network setup\nChoose a Wi-Fi network, enter its password, then press Esc to continue.\n'
+    nmcli radio wifi on || :
+    nmtui-connect || :
+    nm-online -q -t 5 || :
+    has_route && break
+    printf '\nNo network connection. Enter to try again, or S to continue offline: '
+    read -r choice || exit 0
+    case "$choice" in s|S) exit 0 ;; esac
+done

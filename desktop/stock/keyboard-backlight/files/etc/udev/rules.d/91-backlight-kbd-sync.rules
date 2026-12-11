@@ -1,0 +1,2 @@
+# Match the ThinkPad keyboard backlight to the screen backlight on every change.
+ACTION=="change", SUBSYSTEM=="backlight", RUN+="/usr/local/bin/hermes-kbd-backlight"

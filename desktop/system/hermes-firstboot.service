@@ -1,0 +1,10 @@
+[Unit]
+Description=Cairn OS snapshot setup
+After=local-fs.target
+Before=display-manager.service hermes-boot-ok.service
+[Service]
+Type=oneshot
+ExecStart=/opt/hermes-os/firstboot
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target

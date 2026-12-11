@@ -1,0 +1,24 @@
+#!/bin/sh
+# Run in the seat's chat terminal. Hermes runs as this user inside the graphical session, so it can
+# work with the screen, apps, sound and files. The session survives a seat restart (dtach), and
+# Hermes starts again if it exits.
+set -u
+# The earlier layout ran Hermes as a system service; keep attaching to it there.
+if systemctl is-enabled --quiet hermes-desktop-chat.service 2>/dev/null; then
+    echo 'Starting Hermes…'
+    while :; do
+        while ! test -S /run/hermes-console/session; do sleep 1; done
+        /usr/bin/dtach -a /run/hermes-console/session -E -r winch
+        printf '\033[H\033[2J\033[3JReconnecting to Hermes…\n'
+        sleep 2
+    done
+fi
+export HERMES_HOME="$HOME/.hermes"
+sock="${XDG_RUNTIME_DIR:-/tmp}/hermes-chat.sock"
+cd "$HOME"
+echo 'Starting Hermes…'
+while :; do
+    /usr/bin/dtach -A "$sock" -E -r winch /opt/hermes/env/bin/hermes chat
+    printf '\033[H\033[2J\033[3JStarting Hermes again…\n'
+    sleep 2
+done

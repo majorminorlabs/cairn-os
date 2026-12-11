@@ -1,0 +1,18 @@
+#!/bin/sh
+# /etc/grub.d/01_hermes: every start is a trial until Cairn OS reports that it started normally
+# (hermes-boot-ok). If the previous start never did, ask the initramfs to restore the last snapshot that
+# started normally (hermes.rollback=N on the kernel command line).
+set -e
+cat <<'GRUB'
+set hermes_rollback=""
+if [ -s $prefix/grubenv ]; then
+  load_env hermes_trial hermes_good
+fi
+if [ "${hermes_trial}" = "1" ]; then
+  if [ -n "${hermes_good}" ]; then
+    set hermes_rollback="hermes.rollback=${hermes_good}"
+  fi
+fi
+set hermes_trial=1
+save_env hermes_trial
+GRUB

@@ -1,0 +1,468 @@
+#!/usr/bin/python3
+"""history - this computer's change log as an app.
+
+Everything the log holds lives here: what was asked, what changed, the files each request touched,
+what was added to this machine and whether it is still there, software installed, and the interface
+changes. Every change has its own Undo button: it restores just that request's files, whatever
+happened since. There is no web page.
+
+    hermes-history              open the window
+    hermes-history --list       print the changes as JSON
+    hermes-history --undo N     undo change N from --list (1 = oldest)
+"""
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import GLib, Gtk
+
+HOME = Path.home()
+STATE = HOME / ".local/state/hermes-os/changes.json"
+LOCK = HOME / ".local/state/hermes-os/.changes.lock"
+LOGDIR = HOME / "My Projects/System Log"
+LOGJSON = LOGDIR / "log.json"
+CONFIGS = ("root", "home")
+# Same protected paths as the safety plugin: Hermes's own files, the workspace (it has its own
+# history), logs and caches that running services rewrite.
+KEEP = (str(HOME / ".hermes"), str(HOME / ".local/state/hermes-os"), str(HOME / "My Projects/Workspace"),
+        str(HOME / ".cache/"), "/.snapshots", "/home/.snapshots", "/var/log/", "/var/cache/", "/var/tmp/",
+        "/tmp/")
+
+
+def snapper(*args, timeout=30):
+    return subprocess.run(["sudo", "-n", "snapper", *args], capture_output=True, text=True,
+                          timeout=timeout)
+
+
+# The changes Hermes can undo, one entry per request --------------------------------------------
+def load():
+    try:
+        data = json.loads(STATE.read_text())
+    except (OSError, ValueError):
+        return []
+    return data if isinstance(data, list) else []
+
+
+def save(entries):
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = STATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(entries[-50:], indent=1))
+    os.replace(tmp, STATE)
+
+
+def noise(entry):
+    """Runs of the weekly review and other machine-made requests are not the user's history."""
+    return str(entry.get("request") or "").lstrip().startswith("[")
+
+
+def visible():
+    return [(i, e) for i, e in enumerate(load()) if not noise(e)]
+
+
+def pretty(entry):
+    return time.strftime("%a %d %b %H:%M", time.localtime(entry.get("time", 0)))
+
+
+def changed(entry):
+    """({config: [files]}, skipped) for the request, without the paths an undo must leave alone."""
+    result, skipped = {}, 0
+    for config, pre in (entry.get("pre") or {}).items():
+        post = (entry.get("post") or {}).get(config)
+        if not post:
+            skipped += 1
+            continue
+        out = snapper("-c", config, "status", "%d..%d" % (pre, post))
+        every = [line.split(None, 1)[1] for line in out.stdout.splitlines()
+                 if len(line.split(None, 1)) == 2]
+        kept = [path for path in every if not path.startswith(KEEP)]
+        if kept:
+            result[config] = kept
+        if len(kept) != len(every):
+            skipped += 1
+    return result, skipped
+
+
+def undo(index):
+    """Restore the files of change `index` (0-based, oldest first) to how they were before it."""
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with open(LOCK, "a+") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            entries = load()
+            if not 0 <= index < len(entries):
+                return "That change is no longer in the list."
+            entry = entries[index]
+            if entry.get("undone"):
+                return "That change was already undone."
+            files, skipped = changed(entry)
+            restored, problems = 0, []
+            for config, pre in (entry.get("pre") or {}).items():
+                post = (entry.get("post") or {}).get(config)
+                picked = files.get(config)
+                if not post or not picked:
+                    continue
+                args = ["undochange", "%d..%d" % (pre, post)]
+                # Name the files only when some must be left alone.
+                if skipped:
+                    args += picked
+                done = snapper("-c", config, *args, timeout=600)
+                if done.returncode == 0:
+                    restored += len(picked)
+                else:
+                    problems.append(done.stderr.strip()[:300] or "snapper failed")
+            if restored:
+                entry["undone"] = True
+                save(entries)
+            if problems:
+                return "Restored %d files, but some could not be undone: %s" % (restored, "; ".join(problems))
+            if not restored:
+                return "That change left nothing to restore."
+            return "Undone: %s. %d files are back to how they were before it." % (pretty(entry), restored)
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+# The log itself -------------------------------------------------------------------------------
+def read_log():
+    """The log as data, rebuilt first so it is never stale."""
+    try:
+        subprocess.run(["hermes-log"], capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    try:
+        return json.loads(LOGJSON.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def summaries(data):
+    """{epoch: summary} for the requests that have a written entry."""
+    found = {}
+    for entry in (data or {}).get("entries", []) or []:
+        try:
+            when = datetime.strptime(str(entry.get("when", ""))[:16], "%Y-%m-%d %H:%M")
+        except ValueError:
+            continue
+        found[when.timestamp()] = str(entry.get("summary") or "")
+    return found
+
+
+def note_for(when, written):
+    """The written summary closest to a change, if one was made around the same time."""
+    if not written:
+        return ""
+    nearest = min(written, key=lambda stamp: abs(stamp - when))
+    return written[nearest] if abs(nearest - when) <= 1800 else ""
+
+
+class History(Gtk.Window):
+    def __init__(self):
+        super().__init__(title="History")
+        self.set_wmclass("hermes-history", "HermesHistory")
+        self.set_default_size(820, 660)
+        self.busy = False
+        self.stamp = None
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.add(outer)
+
+        head = Gtk.Box(spacing=8)
+        head.set_border_width(12)
+        title = Gtk.Label()
+        title.set_markup("<b>History</b>")
+        title.set_xalign(0)
+        head.pack_start(title, False, False, 0)
+        self.subtitle = Gtk.Label()
+        self.subtitle.set_xalign(0)
+        self.subtitle.get_style_context().add_class("dim-label")
+        head.pack_start(self.subtitle, True, True, 0)
+        refresh = Gtk.Button(label="Refresh")
+        refresh.connect("clicked", lambda _: self.refresh())
+        head.pack_start(refresh, False, False, 0)
+        outer.pack_start(head, False, False, 0)
+
+        self.book = Gtk.Notebook()
+        self.tabbox = {}
+        outer.pack_start(self.book, True, True, 0)
+        self.changes = self.tab("changes")
+        self.notes = self.tab("notes")
+        self.machine = self.tab("machine")
+        self.book.append_page(self.changes, Gtk.Label(label="Changes"))
+        self.book.append_page(self.notes, Gtk.Label(label="Log"))
+        self.book.append_page(self.machine, Gtk.Label(label="This machine"))
+
+        self.status = Gtk.Label()
+        self.status.set_xalign(0)
+        self.status.set_line_wrap(True)
+        self.status.set_margin_start(14)
+        self.status.set_margin_end(14)
+        self.status.set_margin_top(6)
+        self.status.set_margin_bottom(10)
+        outer.pack_start(self.status, False, False, 0)
+
+        self.show_all()
+        self.refresh()
+        GLib.timeout_add(4000, self.watch)
+        self.connect("destroy", Gtk.main_quit)
+
+    # Layout helpers -----------------------------------------------------------------
+    def tab(self, name):
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.set_border_width(10)
+        scroll.add(box)
+        self.tabbox[name] = box
+        return scroll
+
+    def fill(self, name, widgets):
+        box = self.tabbox[name]
+        for child in box.get_children():
+            child.destroy()
+        for widget in widgets:
+            box.pack_start(widget, False, False, 0)
+        box.show_all()
+
+    @staticmethod
+    def label(markup, dim=False, wrap=True):
+        widget = Gtk.Label()
+        widget.set_xalign(0)
+        widget.set_line_wrap(wrap)
+        widget.set_markup(markup)
+        if dim:
+            widget.get_style_context().add_class("dim-label")
+        return widget
+
+    @staticmethod
+    def heading(text):
+        widget = Gtk.Label()
+        widget.set_xalign(0)
+        widget.set_margin_top(6)
+        widget.set_markup("<b>%s</b>" % GLib.markup_escape_text(text))
+        return widget
+
+    # Data ---------------------------------------------------------------------------
+    def watch(self):
+        try:
+            stamp = STATE.stat().st_mtime
+        except OSError:
+            stamp = 0
+        if stamp != self.stamp and not self.busy:
+            self.refresh()
+        return True
+
+    def refresh(self):
+        try:
+            self.stamp = STATE.stat().st_mtime
+        except OSError:
+            self.stamp = 0
+        self.status.set_text("Reading the log…")
+        threading.Thread(target=self.collect, daemon=True).start()
+
+    def collect(self):
+        data = None
+        try:
+            data = read_log()
+        except Exception as error:
+            message = "Could not read the log: %s" % error
+            GLib.idle_add(self.status.set_text, message)
+        GLib.idle_add(self.build, data, load())
+
+    def build(self, data, entries):
+        written = summaries(data)
+        self.subtitle.set_text(("rebuilt %s" % data.get("rebuilt")) if data else "no log yet")
+        self.build_changes(entries, written)
+        self.build_notes(data)
+        self.build_machine(data)
+        self.status.set_text("")
+        return False
+
+    def build_changes(self, entries, written):
+        rows = [(i, e) for i, e in enumerate(entries) if not noise(e)]
+        widgets = []
+        if not rows:
+            widgets.append(self.label("Nothing recorded yet.\nAsk for a change and it appears here."))
+            self.fill("changes", widgets)
+            return
+        for index, entry in list(reversed(rows)):
+            widgets.append(self.change_row(entry, index, written))
+        self.fill("changes", widgets)
+
+    def change_row(self, entry, index, written):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        box.set_border_width(10)
+        done = bool(entry.get("undone"))
+        head = Gtk.Box(spacing=8)
+        when = Gtk.Label(label=pretty(entry))
+        when.get_style_context().add_class("dim-label")
+        head.pack_start(when, False, False, 0)
+        head.pack_start(self.label(GLib.markup_escape_text(entry.get("request") or "change")), True, True, 0)
+        button = Gtk.Button(label="Undone" if done else "Undo")
+        button.set_valign(Gtk.Align.CENTER)
+        button.set_sensitive(not done)
+        button.connect("clicked", self.ask_undo, entry, index)
+        head.pack_start(button, False, False, 0)
+        box.pack_start(head, False, False, 0)
+        summary = note_for(entry.get("time", 0), written)
+        if summary:
+            box.pack_start(self.label("<i>%s</i>" % GLib.markup_escape_text(summary), dim=True), False, False, 0)
+        files = Gtk.Label()
+        files.set_xalign(0)
+        files.set_line_wrap(True)
+        files.set_markup("<small>checking files…</small>")
+        files.get_style_context().add_class("dim-label")
+        box.pack_start(files, False, False, 0)
+        if done:
+            box.set_opacity(0.55)
+        row = {"files": files, "button": button, "dead": False}
+        box.connect("destroy", lambda *_: row.update(dead=True))
+        threading.Thread(target=self.describe, args=(row, entry), daemon=True).start()
+        return box
+
+    def describe(self, row, entry):
+        try:
+            found, _ = changed(entry)
+        except Exception as error:
+            GLib.idle_add(row["files"].set_markup, "<small>files unknown: %s</small>"
+                          % GLib.markup_escape_text(str(error)[:120]))
+            return
+        paths = [path for values in found.values() for path in values]
+        if row.get("dead"):
+            return
+        if not paths:
+            note = "nothing to restore for this change"
+            if (entry.get("pre") or {}) and not (entry.get("post") or {}):
+                note = "a request in progress; it can be undone when it finishes"
+            GLib.idle_add(row["files"].set_markup, "<small>%s</small>" % note)
+            GLib.idle_add(row["button"].set_sensitive, False)
+            GLib.idle_add(row["button"].set_tooltip_text, "Nothing to restore for this change")
+            return
+        shown = ", ".join(os.path.basename(path) for path in paths[:4])
+        more = "" if len(paths) <= 4 else " and %d more" % (len(paths) - 4)
+        text = "%d file%s: %s%s" % (len(paths), "" if len(paths) == 1 else "s", shown, more)
+        GLib.idle_add(row["files"].set_markup, "<small>%s</small>" % GLib.markup_escape_text(text))
+        GLib.idle_add(row["files"].set_tooltip_text, "\n".join(paths))
+
+    def build_notes(self, data):
+        widgets = []
+        entries = (data or {}).get("entries") or []
+        if not entries:
+            widgets.append(self.label("No written notes yet. Hermes adds one for each change you ask "
+                                      "for; they show up here."))
+            self.fill("notes", widgets)
+            return
+        for entry in entries:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            box.set_border_width(8)
+            box.pack_start(self.label("<b>%s</b> — %s" % (
+                GLib.markup_escape_text(str(entry.get("when", ""))),
+                GLib.markup_escape_text(str(entry.get("summary", ""))))), False, False, 0)
+            box.pack_start(self.label("You asked: %s" % GLib.markup_escape_text(str(entry.get("request", ""))),
+                                      dim=True), False, False, 0)
+            for change in entry.get("changes", []) or []:
+                box.pack_start(self.label("· changed: %s" % GLib.markup_escape_text(str(change)), dim=True),
+                               False, False, 0)
+            if entry.get("note"):
+                box.pack_start(self.label("· note: %s" % GLib.markup_escape_text(str(entry["note"])), dim=True),
+                               False, False, 0)
+            if entry.get("undo"):
+                box.pack_start(self.label("· undo: %s" % GLib.markup_escape_text(str(entry["undo"])), dim=True),
+                               False, False, 0)
+            widgets.append(box)
+        self.fill("notes", widgets)
+
+    def build_machine(self, data):
+        widgets = []
+        inventory = (data or {}).get("inventory") or []
+        widgets.append(self.heading("Files and services added to this machine"))
+        if not inventory:
+            widgets.append(self.label("Nothing listed yet.", dim=True))
+        for item in inventory:
+            state = str(item.get("state", ""))
+            body = (GLib.markup_escape_text(str(item.get("path", ""))) + " — "
+                    + GLib.markup_escape_text(str(item.get("purpose", ""))) + " — ")
+            if "MISSING" in state:
+                body += "<span foreground='#e06c75'>%s</span>" % GLib.markup_escape_text(state)
+            else:
+                body += GLib.markup_escape_text(state)
+            widgets.append(self.label(body))
+        software = (data or {}).get("software") or []
+        widgets.append(self.heading("Software installed or removed"))
+        if not software:
+            widgets.append(self.label("Nothing since the machine was built.", dim=True))
+        for item in software:
+            widgets.append(self.label("%s — %s — %s" % (
+                GLib.markup_escape_text(str(item.get("when", ""))),
+                GLib.markup_escape_text(str(item.get("command", ""))),
+                GLib.markup_escape_text("; ".join(item.get("packages", []) or []))), dim=True))
+        interface = (data or {}).get("interface") or []
+        widgets.append(self.heading("Interface changes"))
+        if not interface:
+            widgets.append(self.label("None yet.", dim=True))
+        for item in interface:
+            widgets.append(self.label("%s — %s" % (GLib.markup_escape_text(str(item.get("when", ""))),
+                                                   GLib.markup_escape_text(str(item.get("subject", "")))), dim=True))
+        self.fill("machine", widgets)
+
+    # Actions ------------------------------------------------------------------------
+    def ask_undo(self, button, entry, index):
+        found, _ = changed(entry)
+        paths = [path for values in found.values() for path in values]
+        names = "\n".join(paths[:8]) + ("\n…" if len(paths) > 8 else "")
+        dialog = Gtk.MessageDialog(transient_for=self, modal=True, text="Undo this change?",
+                                   secondary_text=(entry.get("request") or "change") + "\n\n"
+                                   + (names or "No files to restore.")
+                                   + "\n\nFiles go back to how they were before this request. "
+                                     "Anything done to them since is undone too.")
+        dialog.add_button("Cancel", Gtk.ResponseType.CANCEL)
+        dialog.add_button("Undo", Gtk.ResponseType.OK)
+        answer = dialog.run()
+        dialog.destroy()
+        if answer != Gtk.ResponseType.OK or self.busy:
+            return
+        self.busy = True
+        button.set_sensitive(False)
+        self.status.set_text("Undoing…")
+        threading.Thread(target=self.run_undo, args=(index,), daemon=True).start()
+
+    def run_undo(self, index):
+        try:
+            message = undo(index)
+        except Exception as error:
+            message = "Could not undo: %s" % error
+        GLib.idle_add(self.finish, message)
+
+    def finish(self, message):
+        self.busy = False
+        self.refresh()
+        self.status.set_text(message)
+        return False
+
+
+def main():
+    if "--list" in sys.argv:
+        print(json.dumps([{"n": i + 1, "when": pretty(e), "request": e.get("request"),
+                           "undone": bool(e.get("undone"))} for i, e in visible()], indent=1))
+        return
+    if "--undo" in sys.argv:
+        try:
+            number = int(sys.argv[sys.argv.index("--undo") + 1])
+        except (IndexError, ValueError):
+            print("Use --undo NUMBER, where NUMBER comes from --list.")
+            return
+        print(undo(number - 1))
+        return
+    History()
+    Gtk.main()
+
+
+if __name__ == "__main__":
+    main()

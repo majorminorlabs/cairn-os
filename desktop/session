@@ -1,0 +1,31 @@
+#!/bin/sh
+# The Cairn OS X session. Chat starts at once; the seat loads the authored workspace.
+set -u
+export XDG_CURRENT_DESKTOP=XFCE
+# Applications export their menu bars so workspace components can show and invoke them.
+case ":${GTK_MODULES:-}:" in
+    *:appmenu-gtk-module:*) ;;
+    *) export GTK_MODULES="${GTK_MODULES:+$GTK_MODULES:}appmenu-gtk-module" ;;
+esac
+xfsettingsd --no-daemon &
+xfwm4 --compositor=off &
+for attempt in $(seq 1 100); do
+    wmctrl -m >/dev/null 2>&1 && break
+    sleep .1
+done
+# Keep the session alive if the seat exits. After three quick failures in a row, start
+# with workspace components paused so chat stays available.
+quick=0
+while :; do
+    started=$(date +%s)
+    /opt/hermes-desktop/seat.py
+    if [ $(( $(date +%s) - started )) -lt 90 ]; then
+        quick=$((quick + 1))
+    else
+        # A run that lasted means the workspace is fine again: stop starting paused.
+        quick=0
+        unset HERMES_SAFE_MODE
+    fi
+    if [ "$quick" -ge 3 ]; then export HERMES_SAFE_MODE=1; fi
+    sleep 2
+done

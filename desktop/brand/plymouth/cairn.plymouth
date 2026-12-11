@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Cairn OS
+Description=The Cairn OS logo on a dark background while the computer starts.
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/cairn
+ScriptFile=/usr/share/plymouth/themes/cairn/cairn.script

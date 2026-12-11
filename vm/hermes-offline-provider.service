@@ -1,0 +1,14 @@
+[Unit]
+Description=Scripted loopback inference for Hermes OS VM tests
+Before=hermes-chat.service
+
+[Service]
+DynamicUser=yes
+ExecStart=/usr/bin/python3 /opt/hermes-os/offline-provider.py
+ProtectSystem=strict
+ProtectHome=yes
+NoNewPrivileges=yes
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

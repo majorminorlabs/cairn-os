@@ -1,0 +1,8 @@
+{
+  "title": "Launcher",
+  "description": "Slim top bar: the \u2630 menu opens apps and places, the focused app's menus next to it, status on the right.",
+  "placement": "top",
+  "size": 30,
+  "order": 0,
+  "appMenus": true
+}

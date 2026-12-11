@@ -1,0 +1,4 @@
+name: thinking-collapse
+version: "1.0.0"
+description: "Adds /collapse — fold or unfold the model's thinking in the chat (collapsed vs all-visible)."
+author: "Hermes OS"

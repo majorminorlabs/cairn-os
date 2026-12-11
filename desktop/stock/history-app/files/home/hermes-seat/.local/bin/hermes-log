@@ -1,0 +1,313 @@
+#!/usr/bin/python3
+"""hermes-log - the change log for this machine.
+
+Rebuilds ~/My Projects/System Log/{log.json,changes.md} from several sources:
+
+  entries.json              what was asked, what changed, how to undo (written as we work)
+  snapper snapshots         automatic record: each request snapshot, and the files it touched
+  the workspace git log     interface changes (bar, dock, panels)
+  /var/log/apt/history.log  software installed or removed
+  the inventory below       files and services we added, checked live every run
+
+Usage:
+  hermes-log                 rebuild the pages
+  hermes-log add '<json>'    append one entry (keys: when?, request, summary, changes, undo, note?)
+  hermes-log open            open the page in the browser
+"""
+import html
+import json
+import re
+import shutil
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+BASE = Path.home() / "My Projects" / "System Log"
+ENTRIES = BASE / "entries.json"
+WORKSPACE = Path.home() / "My Projects" / "Workspace"
+APT_HISTORY = Path("/var/log/apt/history.log")
+STAMP = "%a %d %b %Y %I:%M:%S %p %Z"
+MAX_FILES = 40
+
+# Files and units we put on this machine, checked live so the log never lies about them.
+INVENTORY = [
+    ("/etc/udev/rules.d/90-backlight.rules", "lets the video group change screen brightness"),
+    ("/etc/udev/rules.d/91-backlight-kbd-sync.rules", "runs the keyboard-backlight sync on every screen-brightness change"),
+    ("/usr/local/bin/hermes-kbd-backlight", "matches the keyboard backlight to the screen brightness"),
+    ("/etc/systemd/system/hermes-kbd-backlight.service", "applies the keyboard backlight at boot", "hermes-kbd-backlight.service"),
+    ("/etc/X11/xorg.conf.d/00-keyboard.conf", "keyboard options at X start (Windows key acts as Ctrl)"),
+    ("/etc/default/keyboard", "same keyboard options, for the console and the keyboard package"),
+    (str(Path.home() / ".config/systemd/user/picom.service"), "compositor, needed for the see-through dock", "picom.service"),
+    (str(Path.home() / ".config/xfce4/xfconf/xfce-perchannel-xml/pointers.xml"), "touchpad: tap to click, two-finger right click, natural scrolling"),
+    (str(Path.home() / ".config/xfce4/xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml"), "volume, mute and brightness keys"),
+    ("/etc/modprobe.d/99-hermes-no-pcspkr.conf", "keeps the loud buzzer off"),
+    (str(Path.home() / "My Projects" / "System Log" / "log.json"), "this log, read by the History app"),
+    (str(Path.home() / ".local" / "bin" / "hermes-log"), "the script that rebuilds this log"),
+    (str(WORKSPACE / "components" / "launcher" / "index.html"), "top bar: menu, app name, network icon, battery, clock"),
+    (str(WORKSPACE / "components" / "dock" / "index.html"), "the dock"),
+]
+NOISE = re.compile(
+    r"^/(var/log|var/cache|var/tmp|var/lib/(apt|systemd|snapper|upower)|var/spool/anacron|tmp|run|proc|sys)/"
+    r"|^/(var/log|etc)/(machine-id|snapper\.log|ld\.so\.cache)"
+    r"|^/root/\.cache/"
+    r"|^" + re.escape(str(Path.home())) + r"/\.(cache|mozilla|config/chromium|local/share/[A-Za-z0-9._-]*[Cc]ache)/"
+    r"|\.journal$|^/var/lib/dpkg/(status-old|lock)"
+)
+
+
+def run(args, timeout=60):
+    try:
+        done = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return done.stdout if done.returncode == 0 else ""
+
+
+def su(args, timeout=120):
+    return run(["sudo", "-n"] + args, timeout=timeout)
+
+
+def snapshots(config):
+    """[{number, type, when, userdata, description}] for one snapper config."""
+    out = su(["snapper", "-c", config, "list", "--columns", "number,type,date,userdata,description"])
+    rows = []
+    for line in out.splitlines():
+        parts = [p.strip() for p in line.split("|")]
+        if len(parts) < 5 or not parts[0].isdigit():
+            continue
+        try:
+            when = datetime.strptime(parts[2], STAMP)
+        except ValueError:
+            continue
+        rows.append({"number": int(parts[0]), "type": parts[1], "when": when,
+                     "userdata": parts[3], "description": parts[4], "config": config})
+    return sorted(rows, key=lambda r: r["number"])
+
+
+def snap_diff(config, first, second):
+    """Files changed between two snapshots, noise removed."""
+    out = su(["snapper", "-c", config, "status", f"{first}..{second}"])
+    files = []
+    for line in out.splitlines():
+        fields = line.split(None, 1)
+        if len(fields) != 2:
+            continue
+        prefix, path = fields[0], fields[1].strip()
+        if NOISE.search(path):
+            continue
+        files.append((prefix[:1], path))
+    return files
+
+
+def request_runs(rows, entries=()):
+    """Pair each request snapshot with the next one and collect the files it touched."""
+    by_number = {r["number"]: r for r in rows}
+    out = []
+    for row in rows:
+        if not row["description"].startswith("Hermes:"):
+            continue
+        nxt = next((n for n in sorted(by_number) if n > row["number"]), None)
+        files = snap_diff(row["config"], row["number"], nxt) if nxt else []
+        out.append({"snapshot": row["number"], "next": nxt, "when": row["when"],
+                    "config": row["config"], "request": row["description"][len("Hermes:"):].strip(),
+                    "files": files, "entry": None})
+    return out
+
+
+def match_entries(runs, entries, window=1200):
+    """Give each snapshot run the written entry that belongs to it, closest first, one each."""
+    pairs = []
+    for run in runs:
+        for entry in entries:
+            try:
+                stamp = datetime.strptime(entry.get("when", ""), "%Y-%m-%d %H:%M")
+            except ValueError:
+                continue
+            delta = abs((stamp - run["when"]).total_seconds())
+            if delta <= window:
+                pairs.append((delta, run, entry))
+    pairs.sort(key=lambda item: item[0])
+    used_runs, used_entries = set(), set()
+    for _, run, entry in pairs:
+        if run["snapshot"] in used_runs or id(entry) in used_entries:
+            continue
+        run["entry"] = entry
+        used_runs.add(run["snapshot"])
+        used_entries.add(id(entry))
+
+
+def workspace_commits():
+    out = run(["git", "-C", str(WORKSPACE), "log", "--pretty=%cI|%s", "-n", "60"])
+    commits = []
+    for line in out.splitlines():
+        if "|" not in line:
+            continue
+        stamp, subject = line.split("|", 1)
+        try:
+            when = datetime.fromisoformat(stamp).astimezone().replace(tzinfo=None)
+        except ValueError:
+            continue
+        commits.append({"when": when, "subject": subject})
+    return commits
+
+
+def apt_transactions():
+    if not APT_HISTORY.exists():
+        return []
+    blocks, current = [], None
+    for line in APT_HISTORY.read_text(errors="replace").splitlines():
+        if line.startswith("Start-Date: "):
+            current = {"when": line[len("Start-Date: "):].strip(), "command": "", "packages": [],
+                       "by": ""}
+            blocks.append(current)
+        elif current is None:
+            continue
+        elif line.startswith("Requested-By: "):
+            current["by"] = line[len("Requested-By: "):].strip()
+        elif line.startswith("Commandline: "):
+            current["command"] = line[len("Commandline: "):].strip()
+        elif line.startswith(("Install: ", "Remove: ", "Purge: ")):
+            verb = line.split(":", 1)[0].lower()
+            names = [p.strip().split(":")[0].split(" ")[0] for p in line.split(":", 1)[1].split(",")]
+            names = [n for n in names if n and "(" not in n and ")" not in n and n != "automatic"]
+            current["packages"].append(verb + " " + ", ".join(sorted(set(names))[:12]))
+    # only what was done on this machine's behalf, not the image it was built from
+    return [b for b in blocks if b["command"] and "hermes-seat" in b["by"]][-20:]
+
+
+def inventory():
+    rows = []
+    for item in INVENTORY:
+        path, purpose = item[0], item[1]
+        unit = item[2] if len(item) > 2 else None
+        state = "present" if Path(path).exists() else "MISSING"
+        if unit:
+            enabled = run(["systemctl", "--user" if path.startswith(str(Path.home())) else "--system",
+                           "is-enabled", unit]).strip()
+            active = run(["systemctl", "--user" if path.startswith(str(Path.home())) else "--system",
+                          "is-active", unit]).strip()
+            if enabled or active:
+                state += f" ({active or 'inactive'}, {enabled or 'disabled'})"
+        rows.append((path, purpose, state))
+    return rows
+
+
+def load_entries():
+    if ENTRIES.exists():
+        try:
+            return json.loads(ENTRIES.read_text()).get("entries", [])
+        except (ValueError, OSError):
+            print("entries.json is not readable JSON; continuing without it", file=sys.stderr)
+    return []
+
+
+def esc(text):
+    return html.escape(str(text))
+
+
+def build():
+    entries = sorted(load_entries(), key=lambda e: e.get("when", ""), reverse=True)
+
+    def title(run):
+        return (run["entry"] or {}).get("summary") or run["request"]
+
+    def asked(run):
+        return (run["entry"] or {}).get("request") or run["request"]
+
+    runs = request_runs(snapshots("root"), entries)
+    runs_home = {r["snapshot"]: r for r in request_runs(snapshots("home"), entries)}
+    match_entries(runs + list(runs_home.values()), entries)
+    commits = workspace_commits()
+    apts = apt_transactions()
+    items = inventory()
+
+    # timeline, newest first
+    timeline = []
+    for r in runs:
+        timeline.append((r["when"], "request", f"snapshot {r['snapshot']} · {title(r)}"))
+    for c in commits:
+        timeline.append((c["when"], "interface", c["subject"]))
+    for a in apts:
+        try:
+            when = datetime.strptime(a["when"], "%Y-%m-%d  %H:%M:%S")
+        except ValueError:
+            continue
+        timeline.append((when, "software", a["command"] + " — " + "; ".join(a["packages"])))
+    timeline.sort(key=lambda t: t[0], reverse=True)
+
+    md = ["# Change log — this machine", "",
+          f"_Rebuilt {datetime.now():%Y-%m-%d %H:%M}. Summary first, detail below._", "",
+          "## What we changed, newest first", ""]
+    for e in entries:
+        md.append(f"- **{e.get('when','')}** — {e.get('summary','')}")
+        md.append(f"  - asked: {e.get('request','')}")
+        for c in e.get("changes", []):
+            md.append(f"  - changed: {c}")
+        if e.get("note"):
+            md.append(f"  - note: {e['note']}")
+        if e.get("undo"):
+            md.append(f"  - undo: {e['undo']}")
+    md += ["", "## Files and services we added", ""]
+    for path, purpose, state in items:
+        md.append(f"- {path} — {purpose} — {state}")
+    md += ["", "## Automatic record (snapshots, interface commits, software)", ""]
+    for when, kind, text in timeline[:40]:
+        md.append(f"- {when:%Y-%m-%d %H:%M} [{kind}] {text}")
+    md += ["", "## Full detail per request", ""]
+    for r in runs:
+        md.append(f"### {r['when']:%Y-%m-%d %H:%M} · snapshot {r['snapshot']} — {title(r)}")
+        md.append(f"asked: {asked(r)}")
+        if r["files"]:
+            md.append("files touched (root):")
+            for status, path in r["files"][:MAX_FILES]:
+                md.append(f"  {status} {path}")
+        home = runs_home.get(r["snapshot"])
+        if home and home["files"]:
+            md.append("files touched (home):")
+            for status, path in home["files"][:MAX_FILES]:
+                md.append(f"  {status} {path}")
+        md.append("")
+    (BASE / "changes.md").write_text("\n".join(md))
+
+    home_files = {r["snapshot"]: r["files"] for r in runs_home.values()}
+    requests = []
+    for r in runs:
+        files = [{"status": s, "path": p} for s, p in r["files"]]
+        files += [{"status": s, "path": p} for s, p in home_files.get(r["snapshot"], [])]
+        requests.append({"snapshot": r["snapshot"], "when": r["when"].strftime("%Y-%m-%d %H:%M"),
+                         "request": asked(r), "title": title(r), "files": files[:MAX_FILES],
+                         "more": max(0, len(files) - MAX_FILES)})
+    data = {
+        "rebuilt": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        "entries": entries,
+        "inventory": [{"path": path, "purpose": purpose, "state": state} for path, purpose, state in items],
+        "timeline": [{"when": when.strftime("%Y-%m-%d %H:%M"), "kind": kind, "text": text}
+                     for when, kind, text in timeline[:80]],
+        "requests": requests,
+        "software": [{"when": a["when"], "command": a["command"], "packages": a["packages"]} for a in apts],
+        "interface": [{"when": c["when"].strftime("%Y-%m-%d %H:%M"), "subject": c["subject"]} for c in commits],
+    }
+    (BASE / "log.json").write_text(json.dumps(data, indent=1) + "\n")
+    (BASE / "index.html").unlink(missing_ok=True)  # the log is an app now, not a web page
+    print(f"wrote {BASE/'log.json'} and {BASE/'changes.md'}")
+    print(f"{len(entries)} entries, {len(runs)} snapshot runs, {len(commits)} interface commits, {len(apts)} apt transactions")
+
+
+def add(argument):
+    entry = json.loads(argument)
+    entry.setdefault("when", datetime.now().strftime("%Y-%m-%d %H:%M"))
+    data = json.loads(ENTRIES.read_text()) if ENTRIES.exists() else {"entries": []}
+    data.setdefault("entries", []).append(entry)
+    ENTRIES.write_text(json.dumps(data, indent=2) + "\n")
+    build()
+
+
+if __name__ == "__main__":
+    command = sys.argv[1] if len(sys.argv) > 1 else "build"
+    if command == "add" and len(sys.argv) > 2:
+        add(sys.argv[2])
+    elif command == "open":
+        subprocess.Popen(["hermes-history"])
+    else:
+        build()

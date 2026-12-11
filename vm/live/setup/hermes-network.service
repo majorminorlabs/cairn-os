@@ -1,0 +1,16 @@
+[Unit]
+Description=Hermes first-boot Wi-Fi setup
+After=NetworkManager.service systemd-user-sessions.service
+Wants=NetworkManager.service
+Before=hermes-os-gateway.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=TERM=linux
+ExecStart=/opt/hermes-os/network
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/tty1
+TimeoutStartSec=infinity

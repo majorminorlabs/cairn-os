@@ -1,0 +1,6 @@
+{
+  "title": "Minimal",
+  "summary": "Just the chat and a slim top bar. Ask Hermes to build anything else you want.",
+  "components": {"launcher": {}},
+  "settings": {"chat_idle": "full"}
+}

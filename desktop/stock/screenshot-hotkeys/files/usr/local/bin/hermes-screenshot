@@ -1,0 +1,52 @@
+#!/bin/sh
+# hermes-screenshot — take a screenshot and save it or copy it to the clipboard.
+#
+#   hermes-screenshot full save    whole screen -> ~/Media/Screenshots
+#   hermes-screenshot region save  drag a box  -> ~/Media/Screenshots
+#   hermes-screenshot full copy    whole screen -> clipboard
+#   hermes-screenshot region copy  drag a box  -> clipboard
+#
+# Bound to Ctrl+Win+Shift+3/4 (save) and Ctrl+Win+3/4 (copy).
+
+set -u
+
+mode="${1:-full}"
+dest="${2:-save}"
+outdir="$HOME/Media/Screenshots"
+
+case "$dest" in
+    save) mkdir -p "$outdir" || exit 1 ;;
+    copy) ;;
+    *) echo "usage: $0 {full|region} {save|copy}" >&2; exit 2 ;;
+esac
+
+# maim picks the format from the file extension, so the temp file needs .png.
+tmp=$(mktemp --suffix=.png "${TMPDIR:-/tmp}/hermes-shot.XXXXXX") || exit 1
+trap 'rm -f "$tmp"' EXIT HUP INT TERM
+
+case "$mode" in
+    full|screen) maim "$tmp" >/dev/null 2>&1 ;;
+    region|select) maim --select "$tmp" >/dev/null 2>&1 ;;
+    *) echo "usage: $0 {full|region} {save|copy}" >&2; exit 2 ;;
+esac
+
+# Cancelled (Esc) or capture failed: maim exits non-zero or writes nothing.
+if [ $? -ne 0 ] || [ ! -s "$tmp" ]; then
+    exit 0
+fi
+
+if [ "$dest" = copy ]; then
+    # Feed the PNG on stdin: xclip keeps the bytes itself and keeps serving
+    # the selection after this script exits, so no temp file has to survive.
+    xclip -selection clipboard -t image/png -i < "$tmp" >/dev/null 2>&1
+else
+    base="$outdir/Screenshot_$(date +%Y-%m-%d_%H-%M-%S)"
+    file="$base.png"
+    n=2
+    while [ -e "$file" ]; do
+        file="$base-$n.png"
+        n=$((n + 1))
+    done
+    mv -- "$tmp" "$file" || exit 1
+    chmod 0644 "$file" 2>/dev/null
+fi

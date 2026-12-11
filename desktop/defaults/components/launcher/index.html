@@ -1,0 +1,154 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; font: 13px system-ui, sans-serif; user-select: none; }
+  body { background: #17191d; color: #e8e8e8; }
+  body.light { background: #ececec; color: #1d1d1d; }
+  #bar { display: flex; align-items: center; height: 100%; padding: 0 6px; gap: 8px; }
+  button { background: none; border: 0; color: inherit; font: inherit; height: 24px; padding: 0 9px; border-radius: 5px; }
+  button:hover { background: rgba(255, 255, 255, .12); }
+  body.light button:hover { background: rgba(0, 0, 0, .08); }
+  #menu { font-size: 17px; line-height: 1; }
+  #name { font-weight: 600; opacity: .9; }
+  #spacer { flex: 1; }
+  .status { white-space: nowrap; }
+  #net { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 24px; padding: 0; opacity: .85; }
+  #net svg { width: 17px; height: 17px; display: block; }
+  /* The focused application's menu bar, shown here instead of inside its window. */
+  #appmenus { display: flex; align-items: center; gap: 1px; min-width: 0; overflow: hidden; }
+  #appmenus:empty { display: none; }
+  #appmenus .app { font-weight: 600; opacity: .85; padding-left: 9px; margin-left: 4px; border-left: 1px solid rgba(255, 255, 255, .18); white-space: nowrap; }
+  body.light #appmenus .app { border-left-color: rgba(0, 0, 0, .18); }
+  #appmenus button { padding: 0 8px; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <button id="menu" title="Apps and places">☰</button>
+  <span id="name"></span>
+  <span id="appmenus"></span>
+  <span id="spacer"></span>
+  <button id="net" class="status" title="Network" aria-label="Network"></button>
+  <span id="battery" class="status"></span>
+  <span id="clock" class="status"></span>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+let chatVisible = true;
+let wifiPlace = "wifi";
+
+const ICONS = {
+  wifi: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">'
+      + '<path d="M2.4 8.6a14.5 14.5 0 0 1 19.2 0"/>'
+      + '<path d="M5.7 12.2a9.6 9.6 0 0 1 12.6 0"/>'
+      + '<path d="M9 15.8a4.7 4.7 0 0 1 6 0"/>'
+      + '<circle cx="12" cy="19.3" r="1.3" fill="currentColor" stroke="none"/>'
+      + '</svg>',
+  ethernet: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+      + '<path d="M4 5.5h16a1 1 0 0 1 1 1V10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6.5a1 1 0 0 1 1-1z"/>'
+      + '<path d="M9.2 13v2.6a3.4 3.4 0 0 0 3.4 3.4h2.2a2.8 2.8 0 0 1 2.8 2.8V22"/>'
+      + '<path d="M7 8.2h1.4M11.3 8.2h1.4M15.6 8.2H17"/>'
+      + '</svg>',
+  offline: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">'
+      + '<path d="M2.4 8.6a14.5 14.5 0 0 1 19.2 0"/>'
+      + '<path d="M5.7 12.2a9.6 9.6 0 0 1 12.6 0"/>'
+      + '<path d="M9 15.8a4.7 4.7 0 0 1 6 0"/>'
+      + '<circle cx="12" cy="19.3" r="1.3" fill="currentColor" stroke="none"/>'
+      + '<line x1="3.4" y1="3.4" x2="20.6" y2="20.6"/>'
+      + '</svg>'
+};
+
+// The Wi-Fi place the menu used to offer: the network icon opens it now.
+hermes.apps().then((entries) => {
+  const places = (entries || []).filter((e) => e.location);
+  const found = places.find((p) => p.id === "wifi") || places.find((p) => /wi-?fi/i.test(p.name || ""));
+  if (found) wifiPlace = found.id;
+}).catch(() => {});
+
+function renderNetwork(n) {
+  const el = $("net");
+  const connected = !!(n && n.connected);
+  const kind = connected ? (n.type === "ethernet" ? "ethernet" : "wifi") : "offline";
+  const state = connected
+    ? (n.type === "ethernet" ? "Wired network" : "Wi-Fi") + (n.name ? ": " + n.name : "")
+    : "No network connection";
+  el.innerHTML = ICONS[kind];
+  el.title = state + " — open network settings";
+  el.setAttribute("aria-label", el.title);
+  el.style.opacity = connected ? ".85" : ".5";
+}
+
+// The focused app's menus: the app hides its own menu bar while this one shows them.
+function renderMenus(info) {
+  const strip = $("appmenus");
+  const menus = (info && info.available && Array.isArray(info.menus)) ? info.menus : [];
+  if (!menus.length) {
+    strip.replaceChildren();
+    return;
+  }
+  const nodes = [];
+  if (info.name) {
+    const label = document.createElement("span");
+    label.className = "app";
+    label.textContent = info.name;
+    nodes.push(label);
+  }
+  for (const menu of menus) {
+    const button = document.createElement("button");
+    button.textContent = menu.label;
+    button.title = menu.label;
+    button.addEventListener("click", () => {
+      const rect = button.getBoundingClientRect();
+      hermes.showAppMenu(menu.label, rect.left, rect.bottom);
+    });
+    nodes.push(button);
+  }
+  strip.replaceChildren(...nodes);
+}
+
+hermes.on("menus", renderMenus);
+
+hermes.on("settings", (s) => {
+  document.body.classList.toggle("light", s.theme === "light");
+  $("name").textContent = s.name || "Hermes";
+  chatVisible = s.chatVisible !== false;
+});
+
+hermes.on("status", (s) => {
+  renderNetwork(s.network);
+  $("battery").textContent = s.battery ? `${s.battery.percent}%${s.battery.charging ? " ⚡" : ""}` : "";
+});
+
+function tick() {
+  $("clock").textContent = new Date().toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
+}
+tick();
+setInterval(tick, 15000);
+
+async function openMenu(anchor) {
+  const entries = await hermes.apps();
+  const apps = entries.filter((e) => !e.location).map((e) => ({ id: "app:" + e.id, label: e.name }));
+  const places = entries.filter((e) => e.location && e.id !== wifiPlace)
+                        .map((e) => ({ id: "place:" + e.id, label: e.name }));
+  const r = anchor.getBoundingClientRect();
+  const chosen = await hermes.showMenu([
+    { label: "Apps", items: apps },
+    ...places,
+    { separator: true },
+    { id: "chat", label: chatVisible ? "Hide chat" : "Show chat" },
+    { id: "undo", label: "Undo last workspace change" },
+  ], r.left, r.bottom);
+  if (!chosen) return;
+  if (chosen.startsWith("app:")) hermes.openApp(chosen.slice(4));
+  else if (chosen.startsWith("place:")) hermes.openLocation(chosen.slice(6));
+  else if (chosen === "chat") hermes.chat("toggle");
+  else if (chosen === "undo") hermes.undoWorkspaceChange();
+}
+
+$("menu").addEventListener("click", () => openMenu($("menu")));
+$("net").addEventListener("click", () => hermes.openLocation(wifiPlace));
+</script>
+</body>
+</html>

@@ -1,0 +1,37 @@
+#!/bin/sh
+# Runs inside Debian Installer after the operator-approved installation.
+set -eu
+test -x /target/opt/hermes/env/bin/hermes
+test -x /target/usr/bin/nmtui-connect
+grep -q 'provider: nous' /target/etc/hermes-os/config.yaml
+# Installer Ethernet configuration must not keep these devices out of NetworkManager.
+cat > /target/etc/network/interfaces <<'NET'
+auto lo
+iface lo inet loopback
+NET
+ln -sfn /run/NetworkManager/resolv.conf /target/etc/resolv.conf
+# The installer leaves only a disabled CD entry; Hermes installs software from the Debian mirrors.
+cat > /target/etc/apt/sources.list <<'APT'
+deb http://deb.debian.org/debian trixie main contrib non-free non-free-firmware
+deb http://deb.debian.org/debian trixie-updates main contrib non-free non-free-firmware
+deb http://security.debian.org/debian-security trixie-security main contrib non-free non-free-firmware
+APT
+# One password: the one chosen during installation (for the administrator, or for an account the
+# installer created) also unlocks this computer's own account, for console sign-in and sudo.
+hash=$(awk -F: '$1 == "root" { print $2 }' /target/etc/shadow)
+case "$hash" in
+    '' | '!'* | '*'*)
+        made=$(awk -F: '$3 >= 1000 && $3 < 65534 && $1 != "hermes-seat" { print $1; exit }' /target/etc/passwd)
+        hash=$(awk -F: -v u="$made" '$1 == u { print $2 }' /target/etc/shadow) ;;
+esac
+case "$hash" in
+    '' | '!'* | '*'*) ;;
+    *) in-target usermod -p "$hash" hermes-seat ;;
+esac
+if test -x /target/opt/hermes-desktop/seat.py; then
+    # Hermes runs inside the graphical session; the image enables its start-up services.
+    in-target systemctl enable NetworkManager.service lightdm.service
+    in-target systemctl set-default graphical.target
+else
+    in-target systemctl enable NetworkManager.service hermes-chat.service
+fi

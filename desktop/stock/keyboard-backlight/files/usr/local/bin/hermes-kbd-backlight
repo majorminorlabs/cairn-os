@@ -1,0 +1,27 @@
+#!/bin/sh
+# Keep the ThinkPad keyboard backlight in step with the screen backlight.
+# Runs from udev on every backlight change and once at boot.
+# 0-24% screen -> keyboard light off, 25-74% -> dim, 75-100% -> bright.
+set -u
+
+led=/sys/class/leds/tpacpi::kbd_backlight
+bl=/sys/class/backlight/amdgpu_bl0
+
+[ -w "$led/brightness" ] || exit 0
+[ -r "$bl/brightness" ] || exit 0
+
+cur=$(cat "$bl/brightness") || exit 0
+blmax=$(cat "$bl/max_brightness") || exit 0
+ledmax=$(cat "$led/max_brightness") || exit 0
+[ "${blmax:-0}" -gt 0 ] || exit 0
+
+# round(cur / blmax * ledmax), integer arithmetic only
+level=$(( (cur * ledmax * 2 + blmax) / (blmax * 2) ))
+[ "$level" -gt "$ledmax" ] && level=$ledmax
+[ "$level" -lt 0 ] && level=0
+
+now=$(cat "$led/brightness" 2>/dev/null || echo "")
+if [ "$now" != "$level" ]; then
+    echo "$level" > "$led/brightness"
+    echo "keyboard backlight: screen $cur/$blmax -> led $level/$ledmax"
+fi

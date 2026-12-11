@@ -1,0 +1,7 @@
+{
+  "title": "Dock",
+  "description": "Mac-style dock along the bottom edge: push the pointer to the bottom of the screen to show it, it hides when you move away. It keeps the apps you choose; open apps that are not kept show on the right. Right-click a tile to keep it in the dock, remove it, or close the app.",
+  "placement": "bottom",
+  "size": 8,
+  "order": 50
+}

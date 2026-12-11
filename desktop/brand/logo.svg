@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="180" viewBox="0 0 480 180">
+  <!-- Cairn OS wordmark: "cairn" in Nimbus Sans Bold, tight, with an amber full stop. -->
+  <text x="240" y="122" text-anchor="middle" font-family="Nimbus Sans" font-weight="bold" font-size="120"
+        letter-spacing="-5" fill="#f2efe9">cairn<tspan fill="#d9a55b">.</tspan></text>
+</svg>
