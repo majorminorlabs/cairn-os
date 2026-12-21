@@ -100,3 +100,7 @@ Cairn OS is built on [Debian](https://www.debian.org) and [Hermes Agent](https:/
 ## Licensing
 
 Original Cairn OS code, documentation, and artwork are licensed under the MIT License. Third-party components, including Hermes Agent and Debian packages, retain their respective licenses. See [LICENSE](LICENSE).
+
+## Related projects
+
+[Hermes Voice](https://github.com/majorminorlabs/hermes-voice) · [Talaria](https://github.com/majorminorlabs/tools-talaria) · [All projects](https://github.com/majorminorlabs/majorminorlabs)
